@@ -26,18 +26,28 @@ import org.openapitools.codegen.model.ModelMap;
 import org.openapitools.codegen.model.ModelsMap;
 import org.openapitools.codegen.model.OperationMap;
 import org.openapitools.codegen.model.OperationsMap;
+import io.swagger.v3.oas.models.media.Schema;
+import org.openapitools.codegen.utils.ModelUtils;
 import org.openapitools.codegen.utils.ProcessUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -119,6 +129,10 @@ public class KotlinClientCodegen extends AbstractKotlinCodegen {
     public static final String MAP_FILE_BINARY_TO_BYTE_ARRAY = "mapFileBinaryToByteArray";
 
     public static final String GENERATE_ONEOF_ANYOF_WRAPPERS = "generateOneOfAnyOfWrappers";
+    private static final Set<String> DATE_LIBRARY_CLASSES = Set.of(
+            "java.time.LocalDate", "java.time.LocalDateTime", "java.time.OffsetDateTime",
+            "org.threeten.bp.LocalDate", "org.threeten.bp.LocalDateTime", "org.threeten.bp.OffsetDateTime",
+            "kotlinx.datetime.LocalDate", "kotlin.time.Instant");
 
     public static final String COMPANION_OBJECT = "companionObject";
 
@@ -1068,6 +1082,51 @@ public class KotlinClientCodegen extends AbstractKotlinCodegen {
             supportingFiles.add(new SupportingFile("gradle-wrapper.properties.mustache", "gradle.wrapper".replace(".", File.separator), "gradle-wrapper.properties"));
             supportingFiles.add(new SupportingFile("gradle-wrapper.jar", "gradle.wrapper".replace(".", File.separator), "gradle-wrapper.jar"));
         }
+    }
+
+    @Override
+    public String toDefaultValue(CodegenProperty property, Schema schema) {
+        Schema<?> resolved = ModelUtils.getReferencedSchema(openAPI, schema);
+        if (resolved.getDefault() != null && ModelUtils.isDateSchema(resolved)) {
+            return toTemporalDefaultValue("date", toIsoDate(resolved.getDefault()));
+        }
+        if (resolved.getDefault() != null && ModelUtils.isDateTimeSchema(resolved)) {
+            return toTemporalDefaultValue("date-time", toIsoDateTime(resolved.getDefault()));
+        }
+        return super.toDefaultValue(property, schema);
+    }
+
+    /**
+     * The parser reads a date as midnight in the time zone of the system, but the items of an array as midnight in UTC.
+     */
+    private String toIsoDate(Object defaultValue) {
+        if (!(defaultValue instanceof Date)) {
+            return defaultValue.toString();
+        }
+        Instant midnight = ((Date) defaultValue).toInstant();
+        boolean isMidnightInUtc = midnight.equals(midnight.truncatedTo(ChronoUnit.DAYS));
+        return midnight.atZone(isMidnightInUtc ? ZoneOffset.UTC : ZoneId.systemDefault()).toLocalDate().toString();
+    }
+
+    private String toIsoDateTime(Object defaultValue) {
+        OffsetDateTime dateTime = defaultValue instanceof OffsetDateTime
+                ? (OffsetDateTime) defaultValue
+                : OffsetDateTime.parse(defaultValue.toString());
+        return typeMapping.get("date-time").endsWith("LocalDateTime")
+                ? DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(dateTime)
+                : DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(dateTime);
+    }
+
+    /**
+     * The classes of all date libraries have a function that parses ISO 8601. A class mapped by the user may not have one.
+     */
+    private String toTemporalDefaultValue(String format, String isoValue) {
+        String type = importMapping.getOrDefault(typeMapping.get(format), typeMapping.get(format));
+        String literal = "\"" + isoValue + "\"";
+        if ("kotlin.String".equals(type)) {
+            return literal;
+        }
+        return DATE_LIBRARY_CLASSES.contains(type) ? type + ".parse(" + literal + ")" : null;
     }
 
     @Override
