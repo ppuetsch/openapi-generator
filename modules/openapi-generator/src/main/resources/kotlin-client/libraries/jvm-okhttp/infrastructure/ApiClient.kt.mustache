@@ -151,6 +151,12 @@ import com.squareup.moshi.adapter
     {{^nonPublicApi}}{{#explicitApi}}public {{/explicitApi}}{{/nonPublicApi}}var accessTokenProvider: () -> String? = { accessToken }
 
     /**
+     * Returns the API key to send for the name of a header or query parameter, or null to send none.
+     * It uses the keys shared by all clients unless it is replaced for this instance.
+     */
+    {{^nonPublicApi}}{{#explicitApi}}public {{/explicitApi}}{{/nonPublicApi}}var apiKeyProvider: (String) -> String? = { name -> apiKey[name] }
+
+    /**
      * Guess Content-Type header from the given byteArray (defaults to "application/octet-stream").
      *
      * @param byteArray The given file
@@ -428,20 +434,20 @@ import com.squareup.moshi.adapter
         {{#isKeyInQuery}}
         if (requestConfig.query["{{keyParamName}}"].isNullOrEmpty()) {
         {{/isKeyInQuery}}
-            if (apiKey["{{keyParamName}}"] != null) {
+            apiKeyProvider("{{keyParamName}}")?.let { key ->
                 if (apiKeyPrefix["{{keyParamName}}"] != null) {
                     {{#isKeyInHeader}}
-                    requestConfig.headers["{{keyParamName}}"] = apiKeyPrefix["{{keyParamName}}"]!! + " " + apiKey["{{keyParamName}}"]!!
+                    requestConfig.headers["{{keyParamName}}"] = apiKeyPrefix["{{keyParamName}}"]!! + " " + key
                     {{/isKeyInHeader}}
                     {{#isKeyInQuery}}
-                    requestConfig.query["{{keyParamName}}"] = listOf(apiKeyPrefix["{{keyParamName}}"]!! + " " + apiKey["{{keyParamName}}"]!!)
+                    requestConfig.query["{{keyParamName}}"] = listOf(apiKeyPrefix["{{keyParamName}}"]!! + " " + key)
                     {{/isKeyInQuery}}
                 } else {
                     {{#isKeyInHeader}}
-                    requestConfig.headers["{{keyParamName}}"] = apiKey["{{keyParamName}}"]!!
+                    requestConfig.headers["{{keyParamName}}"] = key
                     {{/isKeyInHeader}}
                     {{#isKeyInQuery}}
-                    requestConfig.query["{{keyParamName}}"] = listOf(apiKey["{{keyParamName}}"]!!)
+                    requestConfig.query["{{keyParamName}}"] = listOf(key)
                     {{/isKeyInQuery}}
                 }
             }
