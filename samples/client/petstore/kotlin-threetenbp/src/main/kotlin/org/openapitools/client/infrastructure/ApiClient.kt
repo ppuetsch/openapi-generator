@@ -229,10 +229,28 @@ open class ApiClient(val baseUrl: String, val client: Call.Factory = defaultClie
         )
     }
 
+    /**
+     * Tells whether a multipart body has at least one part, given the Map<String, PartConfig<*>> it is built from.
+     */
+    protected fun hasParts(content: Any?): Boolean =
+        (content as Map<*, *>).values.any { part ->
+            val body = (part as PartConfig<*>).body
+            body != null && (body as? List<*>)?.isEmpty() != true
+        }
+
+    /**
+     * Builds a multipart body without parts, as browsers do for an empty form. [MultipartBody] requires at least one part.
+     */
+    protected fun emptyMultipartBody(): RequestBody {
+        val boundary = java.util.UUID.randomUUID().toString()
+        return "--$boundary--\r\n".toRequestBody("$FORM_DATA_MEDIA_TYPE; boundary=$boundary".toMediaTypeOrNull())
+    }
+
     protected inline fun <reified T> requestBody(content: T, mediaType: String?): RequestBody =
         when {
             content is ByteArray -> content.toRequestBody((mediaType ?: guessContentTypeFromByteArray(content)).toMediaTypeOrNull())
             content is File -> content.asRequestBody((mediaType ?: guessContentTypeFromFile(content)).toMediaTypeOrNull())
+            mediaType == FORM_DATA_MEDIA_TYPE && !hasParts(content) -> emptyMultipartBody()
             mediaType == FORM_DATA_MEDIA_TYPE ->
                 MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
@@ -241,6 +259,7 @@ open class ApiClient(val baseUrl: String, val client: Call.Factory = defaultClie
                         @Suppress("UNCHECKED_CAST")
                         (content as Map<String, PartConfig<*>>).forEach { (name, part) ->
                             when (part.body) {
+                                null -> Unit // the caller did not pass this field
                                 is File -> addPartToMultiPart(name, part.headers, part.body)
                                 is List<*> -> {
                                     part.body.forEach {
@@ -260,7 +279,8 @@ open class ApiClient(val baseUrl: String, val client: Call.Factory = defaultClie
                     // content's type *must* be Map<String, PartConfig<*>>
                     @Suppress("UNCHECKED_CAST")
                     (content as Map<String, PartConfig<*>>).forEach { (name, part) ->
-                        add(name, parameterToString(part.body))
+                        // null means that the caller did not pass this field
+                        part.body?.let { add(name, parameterToString(it)) }
                     }
                 }.build()
             }
