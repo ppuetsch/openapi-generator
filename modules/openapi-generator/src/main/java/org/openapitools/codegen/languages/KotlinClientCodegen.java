@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1105,28 +1106,8 @@ public class KotlinClientCodegen extends AbstractKotlinCodegen {
     public Map<String, ModelsMap> postProcessAllModels(Map<String, ModelsMap> objs) {
         objs = super.postProcessAllModels(objs);
 
-        if (JVM_MICROPROFILE.equals(getLibrary())) {
-            Map<String, CodegenModel> models = getAllModels(objs);
-            Map<String, List<String>> unionInterfaces = new HashMap<>();
-            for (CodegenModel model : models.values()) {
-                if (model.discriminator == null || (model.oneOf.isEmpty() && model.anyOf.isEmpty())) {
-                    continue;
-                }
-                // Union alternatives do not share the properties merged by the normalizer.
-                getAllVarProperties(model).forEach(List::clear);
-                for (CodegenDiscriminator.MappedModel mapped : model.discriminator.getMappedModels()) {
-                    CodegenModel child = models.get(mapped.getModelName());
-                    if (child != null && !model.classname.equals(child.parent)) {
-                        List<String> interfaces = unionInterfaces.computeIfAbsent(child.classname, key -> new ArrayList<>());
-                        if (!interfaces.contains(model.classname)) {
-                            interfaces.add(model.classname);
-                        }
-                        child.imports.add(model.classname);
-                    }
-                }
-                unionInterfaces.forEach((name, interfaces) -> models.get(name).vendorExtensions.put(
-                        "x-kotlin-microprofile-union-interfaces", String.join(", ", interfaces)));
-            }
+        if (usesInterfacesForDiscriminatedUnions()) {
+            implementDiscriminatedUnions(getAllModels(objs));
         }
 
         // Resolve x-jackson-default-impl / typeInfoDefaultImpls into x-jackson-resolved-default-impl.
@@ -1161,7 +1142,7 @@ public class KotlinClientCodegen extends AbstractKotlinCodegen {
                     // When using generateOneOfAnyOfWrappers and encountering oneOf, we keep discriminator properties,
                     // because single entity can be referenced in multiple "parent" entities,
                     // so discriminator for one might not be discriminator for another.
-                    boolean shouldKeepDiscriminatorField = generateOneOfAnyOfWrappers && cm.oneOf != null && !cm.oneOf.isEmpty();
+                    boolean shouldKeepDiscriminatorField = !usesInterfacesForDiscriminatedUnions() && generateOneOfAnyOfWrappers && cm.oneOf != null && !cm.oneOf.isEmpty();
 
                     if (shouldKeepDiscriminatorField) {
                         continue;
@@ -1193,6 +1174,60 @@ public class KotlinClientCodegen extends AbstractKotlinCodegen {
             }
         }
         return objs;
+    }
+
+    /**
+     * Wrappers and the multiplatform library have their own templates for oneOf and anyOf.
+     */
+    private boolean usesInterfacesForDiscriminatedUnions() {
+        return !Boolean.TRUE.equals(additionalProperties.get(GENERATE_ONEOF_ANYOF_WRAPPERS)) && !MULTIPLATFORM.equals(getLibrary());
+    }
+
+    /**
+     * Makes the alternatives of every oneOf or anyOf with a discriminator implement its interface.
+     */
+    private void implementDiscriminatedUnions(Map<String, CodegenModel> models) {
+        Map<String, List<String>> unionInterfaces = new HashMap<>();
+        for (CodegenModel model : models.values()) {
+            if (model.discriminator == null || (model.oneOf.isEmpty() && model.anyOf.isEmpty())) {
+                continue;
+            }
+            // the template reads it inside the discriminator section, where vendorExtensions are those of the discriminator
+            model.discriminator.getVendorExtensions().put("x-kotlin-union", true);
+            // Union alternatives do not share the properties merged by the normalizer.
+            getAllVarProperties(model).forEach(List::clear);
+            addImplicitMappings(model, models);
+            for (CodegenDiscriminator.MappedModel mapped : model.discriminator.getMappedModels()) {
+                CodegenModel child = models.get(mapped.getModelName());
+                if (child != null && !model.classname.equals(child.parent)) {
+                    List<String> interfaces = unionInterfaces.computeIfAbsent(child.classname, key -> new ArrayList<>());
+                    if (!interfaces.contains(model.classname)) {
+                        interfaces.add(model.classname);
+                    }
+                    child.imports.add(model.classname);
+                }
+            }
+        }
+        unionInterfaces.forEach((name, interfaces) -> models.get(name).vendorExtensions.put(
+                "x-kotlin-union-interfaces", String.join(", ", interfaces)));
+    }
+
+    /**
+     * The name of a schema is its discriminator value if the spec has no mapping for it.
+     */
+    private void addImplicitMappings(CodegenModel union, Map<String, CodegenModel> models) {
+        Set<String> mappedNames = union.discriminator.getMappedModels().stream()
+                .map(CodegenDiscriminator.MappedModel::getModelName)
+                .collect(Collectors.toSet());
+        Stream.concat(union.oneOf.stream(), union.anyOf.stream())
+                .filter(name -> models.containsKey(name) && !mappedNames.contains(name))
+                .distinct()
+                .map(models::get)
+                .forEach(alternative -> {
+                    CodegenDiscriminator.MappedModel mapped = new CodegenDiscriminator.MappedModel(alternative.name, alternative.classname, false);
+                    mapped.setModel(alternative);
+                    union.discriminator.getMappedModels().add(mapped);
+                });
     }
 
     private Stream<List<CodegenProperty>> getAllVarProperties(CodegenModel model) {
