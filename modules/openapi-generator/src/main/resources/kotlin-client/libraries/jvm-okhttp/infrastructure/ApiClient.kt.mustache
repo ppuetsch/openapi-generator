@@ -486,8 +486,10 @@ import com.squareup.moshi.adapter
         val httpUrl = baseUrl.toHttpUrlOrNull() ?: throw IllegalStateException("baseUrl is invalid.")
         {{#hasAuthMethods}}
 
-        // take authMethod from operation
-        updateAuthParams(requestConfig)
+        // operations without a security requirement must not receive any credentials
+        if (requestConfig.requiresAuthentication) {
+            updateAuthParams(requestConfig)
+        }
         {{/hasAuthMethods}}
 
         val url = httpUrl.newBuilder()
